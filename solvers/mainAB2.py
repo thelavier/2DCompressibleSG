@@ -4,10 +4,39 @@ import optimaltransportsolver as ots
 import weightguess as wg
 import auxfunctions as aux
 import os
-
 import msgpack
 
-def SG_solver(box, Z0, PercentTolerance, FinalTime, Ndt, PeriodicX, PeriodicY, timescale, solver = 'Petsc', debug = False):
+def compute_dZdt(Z, C, m, IE, alpha, beta):
+    dZdt = np.zeros_like(Z)
+
+    # Equation for z1_dot: α/m * Integral(...)
+    dZdt[:, 0] = (alpha / (m)) * IE
+
+    # Equation for z2_dot: β * (C1 - z1)
+    dZdt[:, 1] = beta * (C[:, 0] - Z[:, 0])
+    
+    return dZdt
+
+def compute_dmdt(Z, C, m, beta):
+    """
+    Computes the time derivative of the particle masses m.
+    """
+    # Equation for m_dot: -m * β * (z1 - C1) / z2
+    
+    # Extract components
+    z1 = Z[:, 0]
+    z2 = Z[:, 1]
+    C1 = C[:, 0]
+
+    # Add a small epsilon to the denominator to prevent division by zero.
+    denominator = z2
+    numerator = z1 - C1
+    
+    dmdt = -m * beta * (numerator / denominator)
+    
+    return dmdt
+
+def SG_solver(Z0, box, domain_res, PeriodicX, PercentTolerance, FinalTime, Ndt, timescale, alpha, beta, F, G, gamma, cp, Pi0, kappa, int_res = 25, debug = False):
     """
     Solves the Semi-Geostrophic equations using the geometric method.
 
@@ -28,114 +57,120 @@ def SG_solver(box, Z0, PercentTolerance, FinalTime, Ndt, PeriodicX, PeriodicY, t
     # Setup and initialization
     N = len(Z0)
     dt = FinalTime / Ndt * timescale
-    D = ots.make_domain(box, PeriodicX, PeriodicY) # Construct the domain
+    D = ots.make_domain(box, domain_res, False)
     Lx, Ly = [box[i+2] - box[i] for i in range(2)]
     err_tol = (PercentTolerance / 100) * (Lx * Ly / N)
     
+    # A small random perturbation can help break symmetries in the OT solve
+    perturbation = np.random.uniform(0.9, 1, size=(N, 2))
 
-    # Setup extended J1 and J2 matrix for RHS of the ODE
-    P = np.array([[0, -1], [1, 0]])
-    J = sparse.kron(sparse.eye(N, dtype=int), sparse.csr_matrix(P))
+    # Prepare for data storage
+    output_file = './data/AB2_CSG_data.msgpack'
+    if os.path.exists(output_file):
+        os.remove(output_file)
 
-    # Delete the MessagePack file if it exists to start fresh
-    if os.path.exists('./data/AB2_SG_data.msgpack'):
-        os.remove('./data/AB2_SG_data.msgpack')
-
-    # Open the MessagePack file for writing and create the header
-    with open('./data/AB2_SG_data.msgpack', 'wb') as msgpackfile:
-        # Define the header data
+    with open(output_file, 'wb') as msgpackfile:
         header_data = {
-            'fieldnames': ['time_step', 'Seeds', 'Centroids', 'Weights', 'Mass', 'TransportCost'],
+            'fieldnames': ['time_step', 'Seeds', 'Centroids', 'Weights', 'Mass', 'Internal_Energy'],
         }
-
-        # Write the header using MessagePack
         msgpackfile.write(msgpack.packb(header_data))
 
-    # Open the MessagePack file for writing and write the header
-    with open('./data/AB2_SG_data.msgpack', 'ab') as msgpackfile:
+    # --- Initial Step (t=0) ---
+    if debug: print("Time Step 0")
 
-        if debug:
-            print("Time Step 0") # Use for tracking progress of the code when debugging.
+    # Initial state and OT solve.
+    Y0 = aux.seed_transform(Z0)
+    psi0 = wg.rescale_weights(box, Y0 * perturbation, PeriodicX)
+    masses = np.ones(N) / N
+    sol = ots.ot_solve(D, Y0 * perturbation, psi0, masses, box, err_tol, PeriodicX, F, G, int_res, cp, Pi0, kappa, debug)
+    C0, w0, m0, IE0 = sol[0], sol[1], sol[2], sol[3]
 
-        # Construct the initial state
-        w0 = wg.rescale_weights(box, Z0, np.zeros(shape = (N,)), PeriodicX, PeriodicY)[0] #Rescale the weights to generate an optimized initial guess
-        sol = ots.ot_solve(D, Z0, w0, err_tol, PeriodicX, PeriodicY, box, solver, debug) #Solve the optimal transport problem
+    # The total mass should be conserved throughout the simulation.
+    total_mass = 1
 
-        # Create a sliding window buffer for Z, C, w, and M
-        Z_window = [Z0.copy(), Z0.copy(), Z0.copy()]
-        C_window = [sol[0].copy(), sol[0].copy(), sol[0].copy()]
-        w_window = [sol[1].copy(), sol[1].copy(), sol[1].copy()]
-        m_window = [sol[2].copy(), sol[2].copy(), sol[2].copy()]
-        TC_window = [sol[3].copy(), sol[3].copy(), sol[3].copy()]
+    # Create sliding window buffers for Z, C, w, m, and IE
+    Z_window = [Z0.copy(), Z0.copy(), Z0.copy()]
+    C_window = [C0.copy(), C0.copy(), C0.copy()]
+    w_window = [w0.copy(), w0.copy(), w0.copy()]
+    m_window = [m0.copy(), m0.copy(), m0.copy()]
+    IE_window = [IE0.copy(), IE0.copy(), IE0.copy()]
 
-        if debug:
-            print("Time Step", 1) # Use for tracking progress of the code when debugging.
-
-        # Use forward Euler to take an initial time step
-        Zmod = Z_window[0].copy() 
-        Zmod[:, 1] = 0 # Zero out the y component directly
-        Zint = Z_window[0] + dt * J.dot(np.array(C_window[0] - Zmod).flatten()).reshape((N, 2)) #Use forward Euler
-        Z_window[1] = aux.get_remapped_seeds(box, Zint, PeriodicX, PeriodicY) #Remap the seeds to lie in the domain
-
-        w0 = wg.rescale_weights(box, Z_window[1], np.zeros(shape = (N,)), PeriodicX, PeriodicY)[0] #Rescale the weights to generate an optimized initial guess
-        sol = ots.ot_solve(D, Z_window[1], w0, err_tol, PeriodicX, PeriodicY, box, solver, debug) #Solve the optimal transport problem
-
-        C_window[1] = sol[0].copy() # Store the centroids
-        w_window[1] = sol[1].copy() # Store the optimal weights
-        m_window[1] = sol[2].copy() # Store the mass of each cell
-        TC_window[1] = sol[3].copy() # Store the transport cost of each cell
-
-        # Save the data for time step 0 and 1
+    # Save initial state
+    with open(output_file, 'ab') as msgpackfile:
         msgpackfile.write(msgpack.packb({
-            'time_step': 0,
-            'Seeds': Z_window[0].tolist(),
-            'Centroids': C_window[0].tolist(),
-            'Weights': w_window[0].tolist(),
-            'Mass': m_window[0].tolist(),
-            'TransportCost': TC_window[0].tolist(),
+            'time_step': 0, 'Seeds': Z_window[0].tolist(), 'Centroids': C_window[0].tolist(),
+            'Weights': w_window[0].tolist(), 'Mass': m_window[0].tolist(), 'Internal_Energy': IE_window[0].tolist(),
         }))
 
+    # --- First Step (Forward Euler, t=1) ---
+    if debug: print("Time Step 1")
+
+    # Compute derivatives at t=0
+    dZ_dt_0 = compute_dZdt(Z_window[0], C_window[0], m_window[0], IE_window[0], alpha, beta)
+    dm_dt_0 = compute_dmdt(Z_window[0], C_window[0], m_window[0], beta)
+    
+    # Step forward
+    Z_int = Z_window[0] + dt * dZ_dt_0
+    m_int = m_window[0] + dt * dm_dt_0
+
+    # Store and renormalize
+    Z_window[1] = aux.get_remapped_seeds(box, Z_int, PeriodicX)
+    m_window[1] = m_int * (total_mass / np.sum(m_int)) # Renormalize mass
+
+    # Solve OT for the new state (Z1, m1)
+    Y_1 = aux.seed_transform(Z_window[1])
+    psi_guess_1 = wg.rescale_weights(box, Y_1, PeriodicX)
+    
+    sol = ots.ot_solve(D, Y_1, psi_guess_1, m_window[1], box, err_tol, PeriodicX, F, G, int_res, cp, Pi0, kappa, debug)
+    C_window[1], w_window[1], IE_window[1] = sol[0], sol[1], sol[3]
+
+    # Save first step
+    with open(output_file, 'ab') as msgpackfile:
         msgpackfile.write(msgpack.packb({
-            'time_step': 1,
-            'Seeds': Z_window[1].tolist(),
-            'Centroids': C_window[1].tolist(),
-            'Weights': w_window[1].tolist(),
-            'Mass': m_window[1].tolist(),
-            'TransportCost': TC_window[1].tolist(),
+            'time_step': 1, 'Seeds': Z_window[1].tolist(), 'Centroids': C_window[1].tolist(),
+            'Weights': w_window[1].tolist(), 'Mass': m_window[1].tolist(), 'Internal_Energy': IE_window[1].tolist(),
         }))
 
-        # Apply Adams-Bashforth 2 to solve the ODE
-        for i in range(2, Ndt):
 
-            if debug:
-                print(f"Time Step {i}") # Use for tracking progress of the code when debugging
-                
-            # Use Adams-Bashforth to take a time step
-            Zmod1 = Z_window[(i - 1) % 3].copy()
-            Zmod2 = Z_window[(i - 2) % 3].copy()
-            Zmod1[:, 1] = 0 # Zero out the y component
-            Zmod2[:, 1] = 0 # Zero out the y compnent 
-            Zint = Zint = Z_window[(i - 1) % 3] + (dt / 2) * (3 * J.dot(np.array(C_window[(i - 1) % 3] - Zmod1).flatten()) - J.dot(np.array(C_window[(i - 2) % 3] - Zmod2).flatten())).reshape((N, 2)) #Use AB2
-            Z_window[i % 3] = aux.get_remapped_seeds(box, Zint, PeriodicX, PeriodicY) #Remap the seeds to lie in the domain
+    # --- Main Loop (Adams-Bashforth 2) ---
+    for i in range(2, Ndt):
+        if debug: print(f"Time Step {i}")
+            
+        # Indices for windows
+        idx_prev1 = (i - 1) % 3
+        idx_prev2 = (i - 2) % 3
+        idx_curr = i % 3
 
-            #Rescale the weights to generate an optimized initial guess
-            w0 = wg.rescale_weights(box, Z_window[i % 3], np.zeros(shape = (N,)), PeriodicX, PeriodicY)[0]
+        # Compute derivatives at previous two time steps
+        dZ_dt_1 = compute_dZdt(Z_window[idx_prev1], C_window[idx_prev1], m_window[idx_prev1], IE_window[idx_prev1], alpha, beta)
+        dm_dt_1 = compute_dmdt(Z_window[idx_prev1], C_window[idx_prev1], m_window[idx_prev1], beta)
+        
+        dZ_dt_2 = compute_dZdt(Z_window[idx_prev2], C_window[idx_prev2], m_window[idx_prev2], IE_window[idx_prev2], alpha, beta)
+        dm_dt_2 = compute_dmdt(Z_window[idx_prev2], C_window[idx_prev2], m_window[idx_prev2], beta)
 
-            #Solve the optimal transport problem
-            sol = ots.ot_solve(D, Z_window[i % 3], w0, err_tol, PeriodicX, PeriodicY, box, solver, debug)
+        # Apply AB2 scheme
+        Z_int = Z_window[idx_prev1] + (dt / 2.0) * (3.0 * dZ_dt_1 - dZ_dt_2)
+        m_int = m_window[idx_prev1] + (dt / 2.0) * (3.0 * dm_dt_1 - dm_dt_2)
+        
+        # Store new Z, and store and renormalize new mass
+        Z_window[idx_curr] = aux.get_remapped_seeds(box, Z_int, PeriodicX)
+        m_window[idx_curr] = m_int * (total_mass / np.sum(m_int))
 
-            # Save the centroids and optimal weights
-            C_window[i % 3] = sol[0].copy()
-            w_window[i % 3] = sol[1].copy()
-            m_window[i % 3] = sol[2].copy()
-            TC_window[i % 3] = sol[3].copy() 
+        # Solve OT for the new state (Zi, mi)
+        Y_i = aux.seed_transform(Z_window[idx_curr])
+        psi_guess_i = wg.rescale_weights(box, Y_i, PeriodicX)
+        
+        # Call OT solver with the updated masses
+        sol = ots.ot_solve(D, Y_i, psi_guess_i, m_window[idx_curr], box, err_tol, PeriodicX, F, G, int_res, cp, Pi0, kappa, debug)
 
-            # Save the data for Z, C, w, and M continuously
+        # Store results from the OT solve
+        C_window[idx_curr] = sol[0]
+        w_window[idx_curr] = sol[1]
+        IE_window[idx_curr] = sol[3]
+
+        # Save data for the current time step
+        with open(output_file, 'ab') as msgpackfile:
             msgpackfile.write(msgpack.packb({
-                'time_step': i,
-                'Seeds': Z_window[i % 3].tolist(),
-                'Centroids': C_window[i % 3].tolist(),
-                'Weights': w_window[i % 3].tolist(),
-                'Mass': m_window[i % 3].tolist(),
-                'TransportCost': TC_window[i % 3].tolist(),
+                'time_step': i, 'Seeds': Z_window[idx_curr].tolist(), 'Centroids': C_window[idx_curr].tolist(),
+                'Weights': w_window[idx_curr].tolist(), 'Mass': m_window[idx_curr].tolist(), 'Internal_Energy': IE_window[idx_curr].tolist(),
             }))

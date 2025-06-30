@@ -1,7 +1,6 @@
 import numpy as np
+import matplotlib.pyplot as plt
 import msgpack
-from scipy.optimize import fsolve
-from scipy.optimize import minimize
 
 def load_data(data):
     """
@@ -14,7 +13,7 @@ def load_data(data):
         tuple: Four numpy arrays containing seeds, centroids, weights, and mass data.
     """
     # Initialize lists for data
-    seeds, centroids, weights, mass, tc = [], [], [], [], []
+    seeds, centroids, weights, mass = [], [], [], []
 
     # Load data from file
     with open(data, mode='rb') as msgpackfile:
@@ -24,216 +23,28 @@ def load_data(data):
             centroids.append(np.array(row.get('Centroids', []), dtype=np.float64))
             weights.append(np.array(row.get('Weights', []), dtype=np.float64))
             mass.append(np.array(row.get('Mass', []), dtype=np.float64))
-            tc.append(np.array(row.get('TransportCost', []), dtype=np.float64))
 
     # Convert lists to numpy arrays and exclude the first entry
-    Z, C, W, M, TC = map(lambda x: np.array(x[1:]), (seeds, centroids, weights, mass, tc))
+    Z, C, W, M = map(lambda x: np.array(x[1:]), (seeds, centroids, weights, mass))
 
-    return Z, C, W, M, TC
+    return Z, C, W, M
 
-def get_remapped_seeds(box, Z, PeriodicX, PeriodicY):
+def get_remapped_seeds(box, Z, PeriodicX):
     """
     Remaps seed positions to stay within a periodic domain.
 
     Parameters:
-        box (list or tuple): Domain boundaries [xmin, ymin, zmin, xmax, ymax, zmax].
+        box (list or tuple): Domain boundaries [xmin, ymin, xmax, ymax].
         Z (numpy.ndarray): Seed positions.
         PeriodicX (bool): Periodicity in the x-axis.
-        PeriodicY (bool): Periodicity in the y-axis.
 
     Returns:
         numpy.ndarray: Remapped seed positions.
     """
     if PeriodicX:
         Z[:, 0] = (Z[:, 0] - box[0]) % (box[2] - box[0]) + box[0]
-    if PeriodicY:
-        Z[:, 1] = (Z[:, 1] - box[1]) % (box[3] - box[1]) + box[1]
 
     return Z
-
-def coth(x):
-    """
-    Define hyperbolic cotangent function
-    """
-    return 1 / np.tanh(x)
-
-def sigmaSqFun(kappa):
-    """
-    Define square of growth rate function (upto multiplicative constant)
-    """
-    return 2 * kappa * (1 / np.tanh(2 * kappa)) - 1 - kappa**2
-
-def getOptimalAspectRatio(g, s, f, th0, L, N):
-    """
-    Function to find the fluid domain height (and aspect ratio) so that the maximal growth rate is achieved by the unstable normal mode perturbation defined by the function DPWilliams.
-
-    Input:
-        g: double; acceleration due to gravity
-        s: double; latitudinal temperature gradient
-        f: double; coriolis parameter
-        th0: double; reference potential temperature
-        L: double; half-domain length
-        N: double; bouyancy frequency
-
-    Output:
-        optimalH: double; fluid domain height
-        optimalAspectRatio: double; fluid domain aspect ratio (length/height)
-        maxGrowthRate: double; maximal growth rate of perturbation
-    """
-
-    negFun = lambda kappa: -sigmaSqFun(kappa)
-    kappaMax = minimize(negFun, 0.8, method='BFGS', options={'disp': False}).x[0]
-
-    optimalH = 2 * kappaMax * f * L / N / np.pi
-    optimalAspectRatio = 2 * L / optimalH
-    maxGrowthRate = -np.sqrt(sigmaSqFun(kappaMax)) * g * s / N / th0 * (24 * 60 * 60)
-
-    return optimalH, optimalAspectRatio, maxGrowthRate
-
-def getStableAspectRatio(g, s, f, th0, L, N, phase):
-    """
-    Function to find the fluid domain height (and aspect ratio) so that the normal mode perturbation defined by the function DPStable is linearly stable in the classs of normal modes perturbations.
-
-    Input:
-        g: double; acceleration due to gravity
-        s: double; latitudinal temperature gradient
-        f: double; coriolis parameter
-        th0: double; reference potential temperature
-        L: double; half-domain length
-        N: double; bouyancy frequency
-        phase: double; desired phase speed in domain-lengths-per-day
-
-    Output:
-        stableH: double; fluid domain height
-        stableAspectRatio: double; fluid domain aspect ratio (length/height)
-    """
-    negFun = lambda kappa: -sigmaSqFun(kappa)
-    kappaCritical = fsolve(negFun, 1.2, xtol=1e-6, maxfev=1000)
-
-    phaseSpeedMetersPerSecond = lambda kappa: np.abs(s) * g * L / N / th0 / np.pi * np.abs(np.sqrt(sigmaSqFun(kappa)))
-    secsPerDay = 24 * 60 ** 2
-    domLength = 2 * L
-    phaseSpeedInDomainLengthsPerDay = lambda kappa: ((secsPerDay / domLength) * phaseSpeedMetersPerSecond(kappa))
-
-    Fun = lambda kappa: phaseSpeedInDomainLengthsPerDay(kappa) - phase
-    kappaStable = float(fsolve(Fun, 1.2 * kappaCritical, xtol=1e-6, maxfev=1000))
-
-    stableH = 2 * f * L * kappaStable / N / np.pi
-    stableAspectRatio = 2 * L / stableH
-
-    return stableH, stableAspectRatio
-
-def DPWilliams(g, f, th0, L, H, N, a, x1, x2):
-    """
-    Function returning function handle for the unstable perturbation defined in Williams (1967)
-
-    Input:
-        g: double; acceleration due to gravity
-        f: double; coriolis parameter
-        th0: double; reference potential temperature
-        L: double; half-domain length
-        H: double; domain height
-        N: double; bouyancy frequency
-        a: double; amplitude of perturbation
-        x1: double; x coordinate of seed
-        x2: double; y coordeinate of seed
-
-    Output:
-        DPW: function handle; function handle for the unstable perturbation defined in Williams (1967)
-    """
-    Bu = N * H / (f * L)
-    kappa = Bu * np.pi / 2
-    A1 = kappa * coth(kappa) - 1
-    sigma = np.sqrt(np.abs(kappa - np.tanh(kappa)) * np.abs(coth(kappa) - kappa))
-    A2 = sigma
-
-    thetaPert = ( a * N * th0 / g * (A1 * np.sinh(np.pi * Bu * x2 / H) * np.cos(np.pi * x1 / L) - A2 * np.cosh(np.pi * Bu * x2 / H) * np.sin(np.pi * x1 / L)))
-    vPert = (-a * (A1 * np.cosh(np.pi * Bu * x2 / H) * np.sin(np.pi * x1 / L) + A2 * np.sinh(np.pi * Bu * x2 / H) * np.cos(np.pi * x1 / L)))
-
-    DPW = np.column_stack([vPert / f, g / f ** 2 / th0 * thetaPert]).T
-    return DPW
-
-def DPStable(g, f, th0, L, H, N, a, x1, x2):
-    """
-    Function returning function handle for the stable perturbation defined in Egan et. al. (2022)
-
-    Input:
-        g: double; acceleration due to gravity
-        f: double; coriolis parameter
-        th0: double; reference potential temperature
-        L: double; half-domain length
-        H: double; domain height
-        N: double; bouyancy frequency
-        a: double; amplitude of perturbation
-        x1: double; x coordinate of seed
-        x2: double; y coordeinate of seed
-
-    Output:
-        DPS: function handle; function handle for the stable perturbation defined in Egan et. al. (2022)
-    """
-    Bu = N * H / (f * L)
-    kappa = Bu * np.pi / 2
-    A1 = kappa * coth(kappa) - 1
-    sigma = np.sqrt(np.abs(kappa - np.tanh(kappa)) * np.abs(coth(kappa) - kappa))
-    A2 = sigma
-
-    thetaPert = ( a * N * th0 / g * np.cos(np.pi * Bu * x1 / L) * (A1 * np.sinh(np.pi * Bu * x2 / H) + A2 * np.cosh(np.pi * Bu * x2 / H)))
-    vPert = (-a * np.sin(np.pi * Bu * x1 / L) * (A1 * np.cosh(np.pi * Bu * x2 / H) + A2 * np.sinh(np.pi * Bu * x2 / H)))
-
-    DPS = np.column_stack([vPert / f, g / f ** 2 / th0 * thetaPert]).T
-    return DPS
-
-def DPCullen(g, f, th0, L, H, a, x1, x2):
-    """
-    Function returning function handle for the unstable perturbation defined in Cullen (2007)
-
-    Input:
-    g: double; acceleration due to gravity
-    f: double; coriolis parameter
-    th0: double; reference potential temperature
-    L: double; half-domain length
-    H: double; domain height
-    a: double; amplitude of perturbation
-    x1: double; x coordinate of seed
-    x2: double; y coordeinate of seed
-
-    Output:
-        DPC: function handle; function handle for the unstable perturbation defined in Cullen (2007)
-    """
-    DPC = (g * a / th0 / f ** 2) * np.sin(np.pi * (x1 / L + x2 / H + 0.5)) * np.array([H / L * np.ones_like(x1), np.ones_like(x2)])
-    return DPC
-
-def getTriLattice(bx, delta):
-    """
-    Function returning coordinates X of vertices of a regular triangular lattice of side length delta in a rectangular domain bx
-
-    Lattice is oriented parrallel to the horizontal and centered in the verticle. If delta divides the length of the box exactly then the lattice is periodic in the horizontal.
-
-    Input:
-        bx: 1 x 4 array [xmin ymin xmax ymax] specifying rectangular domain
-        delta: double; side length of triangles in lattice
-
-    Output:
-        X: n x 2 array; coordinates of vertices of a triangular lattice
-    """
-    L = bx[2] - bx[0]
-    H = bx[3] - bx[1]
-    nx = int(np.floor(L / delta))
-    h = (np.sqrt(3) / 2) * delta
-    ny = int(np.floor(H / h))
-    n = nx * ny
-    X = np.zeros((n, 2))
-    ex = H - (ny - 1) * h
-
-    for j in range(1, int(np.ceil(ny / 2)) + 1):
-        for i in range(1, nx + 1):
-            X[2 * (j - 1) * nx + i - 1] = [(i - 1) * delta + bx[0], 2 * (j - 1) * h + ex / 2 + bx[1]]
-
-    for j in range(1, int(np.floor(ny / 2)) + 1):
-        for i in range(1, nx + 1):
-            X[(2 * j - 1) * nx + i - 1] = [(i - 0.5) * delta + bx[0], (2 * j - 1) * h + ex / 2 + bx[1]]
-
-    return X
 
 def get_properties(Z, C, m, TC, th0, f, g, box):
     """
@@ -272,38 +83,220 @@ def get_properties(Z, C, m, TC, th0, f, g, box):
 
     return MVel, T, totalEnergy, ConservationError
 
-def compute_normalization(box, ZRef):
+def physical_edge(x1, zi, zj, wi, wj, f, g):
     """
-    Computes a normalization factor based on the domain size and reference positions.
-
-    The normalization factor is used to scale certain calculations, such as error measures,
-    to account for the size of the domain and the scale of the reference positions.
-
-    Args:
-        box (list/tuple): Domain boundaries [xmin, ymin, zmin, xmax, ymax, zmax].
-        ZRef (array): Reference positions, typically a 2D numpy array where each row 
-                      represents a position in space.
-
-    Returns:
-        float: A normalization factor based on the domain size and the maximum position
-               magnitude in the reference positions.
-    """
-    Lx, Ly = box[2] - box[0], box[3] - box[1]
-    return 1 / np.sqrt(np.abs(Lx * Ly) * np.max(np.max(np.abs(ZRef), axis=1)) ** 2)
-
-def get_velocity(Z, C, f):
-    """
-    Calculate velocity components based on seed and centroid positions.
-
-    Parameters:
-        Z (numpy.ndarray): Seed positions.
-        C (numpy.ndarray): Centroid positions.
-        f (float): Coriolis parameter.
-
-    Returns:
-        numpy.ndarray: Meridional velocity
+    Compute the physical edge between two cells.
     
-    Raises:
-        ValueError: If an invalid velocity type is provided.
+    Parameters:
+      x1 : scalar or numpy array of x-values (typically a linspace between two vertex x-coordinates)
+      zi : 2D seed (numpy array or list) for cell i
+      zj : 2D seed for cell j
+      wi : weight (scalar) for cell i
+      wj : weight for cell j
+      f, g : additional parameters
+      
+    Returns:
+      (edge, is_parabola)
+      - If is_parabola is True, 'edge' is an array of y-values computed at x1.
+      - If is_parabola is False, 'edge' is a scalar value (the x-value at which a vertical line is drawn).
     """
-    return f * (Z[:, :, 0] - C[:, :, 0])
+    # Vertical-line case: if the second coordinate (y) of the seeds are equal.
+    if zi[1] == zj[1]:
+        # For a vertical edge the computed value is not used to form a parabola.       
+        numerator = zj[1] * (wi - wj)
+        denominator = f**2 * (zj[0] - zi[0])
+        term1 = numerator / denominator
+        term2 = (zi[0] + zj[0]) / 2.0
+        return term1 + term2, False
+
+    # Otherwise, compute the edge values (which may be parabolic).
+    numerator = (wi - wj +
+                 (f**2 / (2 * zj[1])) * ((x1 - zj[0])**2) -
+                 (f**2 / (2 * zi[1])) * ((x1 - zi[0])**2))
+    denominator = g * (1/zi[1] - 1/zj[1])
+    return numerator / denominator, True
+
+def plot_tessellation(Z, w, cells, f, g, cell_values=None, num_points=100, lw=1):
+    """
+    Plot the edges of the tessellation and optionally color-fill each cell.
+    
+    Parameters:
+      Z         : list or array of seed positions (2D vectors) for the cells.
+      w         : list or array of weights for the cells.
+      cells     : list of cell objects.
+      f, g      : parameters for the physical_edge function.
+      cell_values : optional vector of scalar values (one per cell) to color the cells.
+                    If None (default), no cell filling is done.
+      num_points: number of points in the linspace for computing parabolic edges.
+      lw        : line width for the plotted edges.
+    """
+    # Set up colormap if scalar values are provided.
+    if cell_values is not None:
+        norm = plt.Normalize(vmin=min(cell_values), vmax=max(cell_values))
+        cmap = plt.cm.viridis
+
+    for cell in cells:
+        # Extract vertices for the current cell. Assumes vertices are ordered.
+        vertices = []
+        for component in cell.components:
+            vertices.extend(component.vertices)
+        
+        # If a scalar value is provided for coloring, fill the cell.
+        if cell_values is not None:
+            # Build the polygon for the cell.
+            poly_x = [v.x for v in vertices]
+            poly_y = [v.y for v in vertices]
+            # Determine the fill color from the scalar value.
+            fill_color = cmap(norm(cell_values[cell.index]))
+            plt.fill(poly_x, poly_y, facecolor=fill_color, edgecolor='none', alpha=0.5)
+        
+        n = len(vertices)
+
+        # Loop through each edge (assumes vertices are cyclically ordered)
+        for i in range(n):
+            v1 = vertices[i]
+            v2 = vertices[(i + 1) % n]
+            
+            # Find the common neighbor between v1 and v2 that is not the cell itself.
+            common = set(v1.neighbors).intersection(v2.neighbors)
+            if cell.index in common:
+                common.remove(cell.index)
+            if not common:
+                continue
+            # Assume one neighbor remains.
+            nb = common.pop()
+            
+            # Create a linspace for x-values between the two vertices.
+            x_lin = np.linspace(v1.x, v2.x, num_points)
+            
+            # For boundary edges (special indices), plot a simple straight line.
+            if nb in [-1, -2, -3, -4]:
+                plt.plot([v1.x, v2.x], [v1.y, v2.y], 'k-', lw=lw)
+            else:
+                # Get seed and weight for the current cell and the neighbor cell.
+                zi = Z[cell.index]  # seed for the current cell
+                zj = Z[nb]          # seed for the neighboring cell
+                wi_val = w[cell.index]
+                wj_val = w[nb]
+                
+                edge_val, is_parabola = physical_edge(x_lin, zi, zj, wi_val, wj_val, f, g)
+                if not is_parabola:
+                    plt.plot([v1.x, v2.x], [v1.y, v2.y], 'k-', lw=lw)
+                else:
+                    plt.plot(x_lin, edge_val, 'k-', lw=lw)
+
+    plt.xlabel("x")
+    plt.ylabel("y")
+    plt.title("Laguerre Tessellation")
+    plt.show()
+
+def seed_transform(Z):
+    """
+    Given Z, an (N,2) array where each row is [z1, z2],
+    compute and return an (N,2) array where the i-th row is
+    y^i = (1/(2*z2)) * [z1, -1].
+    """
+    # Extract z1 and z2 from each row
+    z1 = Z[:, 0]
+    z2 = Z[:, 1]
+    # Compute the two components for each row:
+    y1 = z1 / (2 * z2)
+    y2 = -1 / (2 * z2)
+    return np.column_stack((y1, y2))
+
+def weight_transform(w, Z, f=1.0, c_p=1.0, Pi_0=1.0):
+    """
+    Given w (an (N,) array) and Z (an (N,2) array, each row [z1, z2]),
+    compute for each i:
+    
+        psi^i = w^i + (z1^i/(2*z2^i))^2 + (1/(2*z2^i))^2 - (f^2/(2*z2^i))*(z1^i)^2 + c_p * Pi_0
+    
+    Returns an array of the same shape as w.
+    The parameters f, c_p, and Pi_0 can be adjusted or passed in.
+    """
+    # Extract z1 and z2 from Z
+    z1 = Z[:, 0]
+    z2 = Z[:, 1]
+    
+    term1 = (z1 / (2 * z2))**2
+    term2 = (1 / (2 * z2))**2
+    term3 = (f**2 / (2 * z2)) * (z1**2)
+    
+    psi = w + term1 + term2 - term3 + c_p * Pi_0
+    return psi
+
+def weight_transform_inv(psi, Z, f=1.0, c_p=1.0, Pi_0=1.0):
+    """
+    Given w (an (N,) array) and Z (an (N,2) array, each row [z1, z2]),
+    compute for each i:
+    
+        w^i = psi^i - (z1^i/(2*z2^i))^2 - (1/(2*z2^i))^2 + (f^2/(2*z2^i))*(z1^i)^2 - c_p * Pi_0
+    
+    Returns an array of the same shape as w.
+    The parameters f, c_p, and Pi_0 can be adjusted or passed in.
+    """
+    # Extract z1 and z2 from Z
+    z1 = Z[:, 0]
+    z2 = Z[:, 1]
+    
+    term1 = (z1 / (2 * z2))**2
+    term2 = (1 / (2 * z2))**2
+    term3 = (f**2 / (2 * z2)) * (z1**2)
+
+    w = psi - term1 - term2 + term3 - c_p * Pi_0
+    return w
+
+def expmap_inverse_vec(points, y, f, g):
+    """
+    points: numpy array of shape (N, 2), where N is the number of boundary points.
+    y: a 2-element array representing the mapping point [y1, y3].
+    f, g: scalar parameters.
+    Returns an array of mapped points of shape (N, 2).
+    """
+    # Extract columns from points array.
+    p1 = points[:, 0]
+    p3 = points[:, 1]
+    
+    # Unpack the mapping point.
+    y1, y3 = y
+    
+    # Compute the mapped coordinates.
+    x1 = (f ** 2 / y3) * (p1 - y1)
+    x3 = (g / y3 ** 2) * p3 + (f ** 2 / (2 * y3 ** 2)) * (p1 - y1) ** 2 
+    return np.stack((x1, x3), axis = 1)
+
+# This function is now the core of our robust periodic setup.
+def setup_manual_replications(ot, Z_initial, psi_initial, f, c_p, Pi_0, Lx, PeriodicX):
+    """
+    Calculates and sets the manual replications for the Optimal Transport problem.
+    """
+    if not PeriodicX:
+        return
+
+    # First, get the "base" weights (w) corresponding to the initial psi guess
+    w_base = weight_transform_inv(psi_initial, Z_initial, f, c_p, Pi_0)
+    
+    replicas_per_seed = []
+    num_original_seeds = Z_initial.shape[0]
+
+    for i in range(num_original_seeds):
+        reps_for_this_seed = []
+        # Loop through periodic images (-1 for left, +1 for right)
+        for n in [-1, 1]: 
+            T1 = Lx * n
+            
+            # 1. Calculate the true Z-replica position
+            z_rep = np.array([Z_initial[i, 0] + T1, Z_initial[i, 1]])
+            
+            # 2. Calculate the corresponding Y-replica position
+            y_rep = seed_transform(z_rep.reshape(1, -1))[0]
+            
+            # 3. Calculate the corresponding Y-replica weight from the base weight
+            psi_rep = weight_transform(w_base[i], z_rep.reshape(1, -1), f, c_p, Pi_0)[0]
+            
+            reps_for_this_seed.append((y_rep, psi_rep))
+        
+        replicas_per_seed.append(reps_for_this_seed)
+
+    # Use our new C++ function
+    ot.pd.set_manual_replications(replicas_per_seed)

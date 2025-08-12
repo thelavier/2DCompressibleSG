@@ -13,7 +13,7 @@ def load_data(data):
         tuple: Four numpy arrays containing seeds, centroids, weights, and mass data.
     """
     # Initialize lists for data
-    seeds, centroids, weights, mass = [], [], [], []
+    seeds, centroids, weights, mass, ie = [], [], [], [], []
 
     # Load data from file
     with open(data, mode='rb') as msgpackfile:
@@ -23,11 +23,12 @@ def load_data(data):
             centroids.append(np.array(row.get('Centroids', []), dtype=np.float64))
             weights.append(np.array(row.get('Weights', []), dtype=np.float64))
             mass.append(np.array(row.get('Mass', []), dtype=np.float64))
+            ie.append(np.array(row.get('Internal Energy', []), dtype=np.float64))
 
     # Convert lists to numpy arrays and exclude the first entry
-    Z, C, W, M = map(lambda x: np.array(x[1:]), (seeds, centroids, weights, mass))
+    Z, C, W, M, IE = map(lambda x: np.array(x[1:]), (seeds, centroids, weights, mass, ie))
 
-    return Z, C, W, M
+    return Z, C, W, M, IE
 
 def get_remapped_seeds(box, Z, PeriodicX):
     """
@@ -46,42 +47,27 @@ def get_remapped_seeds(box, Z, PeriodicX):
 
     return Z
 
-def get_properties(Z, C, m, TC, th0, f, g, box):
+def get_properties(Z, C, th0, f, g):
     """
     Computes various physical properties based on seed and centroid positions.
 
     Parameters:
         Z (numpy.ndarray): Seed positions.
         C (numpy.ndarray): Centroid positions.
-        m (numpy.ndarray): Mass array.
-        TC (numpy.ndarray): Transport cost array.
         th0 (float): Background temperature in Kelvin.
         f (float): Coriolis parameter.
         g (float): Gravity.
-        box (list or tuple): Domain boundaries.
 
     Returns:
         tuple: Calculated Meridional Velocities, Zonal Velocities, Temperature, Total Energy, and Conservation Error.
     """
-    # Local parameters
-    N = 5e-3 # Bouyancy frequency
-
     # Compute Meridonal Velocities
     MVel = f * (Z[:, :, 0] - C[:, :, 0])
 
     # Compute Temperature
     T = (th0 * f ** 2) / g * Z[:, :, 1]
 
-    totalEnergy = (f ** 2 / 2) * np.sum(TC, axis = 1) - \
-                    f ** 2 * box[2] * (2 * box[3]) ** 3 / 12 + \
-                    N ** 2 * box[2] * (2 * box[3]) ** 3 / 6 - \
-                    (f ** 2 / 2) * np.sum(m * Z[:,:,1] ** 2, axis = 1)
-
-    meanEnergy = np.mean(totalEnergy)
-
-    ConservationError = (meanEnergy - totalEnergy) / meanEnergy
-
-    return MVel, T, totalEnergy, ConservationError
+    return MVel, T
 
 def physical_edge(x1, zi, zj, wi, wj, f, g):
     """
@@ -204,7 +190,21 @@ def seed_transform(Z):
     y2 = -1 / (2 * z2)
     return np.column_stack((y1, y2))
 
-def weight_transform(w, Z, f=1.0, c_p=1.0, Pi_0=1.0):
+def seed_transform_inv(Y):
+    """
+    Given Y, an (N,2) array where each row is [y1, y2],
+    compute and return an (N,2) array where the i-th row is
+    z^i = (1/(2*z2)) * [z1, -1].
+    """
+    # Extract z1 and z2 from each row
+    y1 = Y[:, 0]
+    y2 = Y[:, 1]
+    # Compute the two components for each row:
+    z1 = - y1 / y2
+    z2 = - 1 / (2 * y2)
+    return np.column_stack((z1, z2))
+
+def weight_transform(w, Z, f=1.0):
     """
     Given w (an (N,) array) and Z (an (N,2) array, each row [z1, z2]),
     compute for each i:
@@ -222,10 +222,10 @@ def weight_transform(w, Z, f=1.0, c_p=1.0, Pi_0=1.0):
     term2 = (1 / (2 * z2))**2
     term3 = (f**2 / (2 * z2)) * (z1**2)
     
-    psi = w + term1 + term2 - term3 + c_p * Pi_0
+    psi = w + term1 + term2 - term3
     return psi
 
-def weight_transform_inv(psi, Z, f=1.0, c_p=1.0, Pi_0=1.0):
+def weight_transform_inv(psi, Z, f=1.0):
     """
     Given w (an (N,) array) and Z (an (N,2) array, each row [z1, z2]),
     compute for each i:
@@ -243,7 +243,7 @@ def weight_transform_inv(psi, Z, f=1.0, c_p=1.0, Pi_0=1.0):
     term2 = (1 / (2 * z2))**2
     term3 = (f**2 / (2 * z2)) * (z1**2)
 
-    w = psi - term1 - term2 + term3 - c_p * Pi_0
+    w = psi - term1 - term2 + term3
     return w
 
 def expmap_inverse_vec(points, y, f, g):
@@ -266,37 +266,18 @@ def expmap_inverse_vec(points, y, f, g):
     return np.stack((x1, x3), axis = 1)
 
 # This function is now the core of our robust periodic setup.
-def setup_manual_replications(ot, Z_initial, psi_initial, f, c_p, Pi_0, Lx, PeriodicX):
-    """
-    Calculates and sets the manual replications for the Optimal Transport problem.
-    """
-    if not PeriodicX:
-        return
-
-    # First, get the "base" weights (w) corresponding to the initial psi guess
-    w_base = weight_transform_inv(psi_initial, Z_initial, f, c_p, Pi_0)
-    
-    replicas_per_seed = []
-    num_original_seeds = Z_initial.shape[0]
-
-    for i in range(num_original_seeds):
-        reps_for_this_seed = []
+def create_periodic_dataset(Z, Lx):
+    Z_ext = list(Z)
+    N = len(Z)
+    for i in range(N):
         # Loop through periodic images (-1 for left, +1 for right)
         for n in [-1, 1]: 
-            T1 = Lx * n
-            
+            T1 = Lx * n 
+                
             # 1. Calculate the true Z-replica position
-            z_rep = np.array([Z_initial[i, 0] + T1, Z_initial[i, 1]])
-            
-            # 2. Calculate the corresponding Y-replica position
-            y_rep = seed_transform(z_rep.reshape(1, -1))[0]
-            
-            # 3. Calculate the corresponding Y-replica weight from the base weight
-            psi_rep = weight_transform(w_base[i], z_rep.reshape(1, -1), f, c_p, Pi_0)[0]
-            
-            reps_for_this_seed.append((y_rep, psi_rep))
-        
-        replicas_per_seed.append(reps_for_this_seed)
+            z_rep = np.array([Z[i, 0] + T1, Z[i, 1]])
+                
+            # Append the new replica data to our lists
+            Z_ext.append(z_rep)
 
-    # Use our new C++ function
-    ot.pd.set_manual_replications(replicas_per_seed)
+    return np.array(Z_ext)

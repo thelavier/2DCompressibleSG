@@ -36,7 +36,7 @@ def compute_dmdt(Z, C, m, beta):
     
     return dmdt
 
-def SG_solver(Z0, box, domain_res, PeriodicX, PercentTolerance, FinalTime, Ndt, timescale, alpha, beta, F, G, gamma, cp, Pi0, kappa, int_res = 25, debug = False):
+def SG_solver(Z0, box, domain_res, PeriodicX, PercentTolerance, FinalTime, Ndt, timescale, alpha, beta, F, G, gamma, cp, Pi0, kappa, int_res = 9, debug = False):
     """
     Solves the Semi-Geostrophic equations using the geometric method.
 
@@ -56,13 +56,14 @@ def SG_solver(Z0, box, domain_res, PeriodicX, PercentTolerance, FinalTime, Ndt, 
     """
     # Setup and initialization
     N = len(Z0)
+    max_retries = 5
     dt = FinalTime / Ndt * timescale
-    D = ots.make_domain(box, domain_res, False)
+    D = ots.make_domain(box, domain_res, PeriodicX)
     Lx, Ly = [box[i+2] - box[i] for i in range(2)]
     err_tol = (PercentTolerance / 100) * (Lx * Ly / N)
     
     # A small random perturbation can help break symmetries in the OT solve
-    perturbation = np.random.uniform(0.9, 1, size=(N, 2))
+    perturbation = np.random.uniform(0.99, 1, size=(N, 2))
 
     # Prepare for data storage
     output_file = './data/AB2_CSG_data.msgpack'
@@ -78,15 +79,22 @@ def SG_solver(Z0, box, domain_res, PeriodicX, PercentTolerance, FinalTime, Ndt, 
     # --- Initial Step (t=0) ---
     if debug: print("Time Step 0")
 
-    # Initial state and OT solve.
-    Y0 = aux.seed_transform(Z0)
-    psi0 = wg.rescale_weights(box, Y0 * perturbation, PeriodicX)
-    masses = np.ones(N) / N
-    sol = ots.ot_solve(D, Y0 * perturbation, psi0, masses, box, err_tol, PeriodicX, F, G, int_res, cp, Pi0, kappa, debug)
-    C0, w0, m0, IE0 = sol[0], sol[1], sol[2], sol[3]
-
     # The total mass should be conserved throughout the simulation.
     total_mass = 1
+    masses = np.ones(N) / N
+
+    # Initial state and OT solve.
+    Pass = False
+    fails = 0
+    while not Pass and fails < max_retries:
+        perturbation = np.random.uniform(1 - 0.01 * fails, 1, size=(N, 2))
+        sol = ots.ot_solve(D, Z0 * perturbation, masses, box, err_tol, PeriodicX, F, G, gamma, cp, Pi0, kappa, int_res, debug)
+        C0, w0, m0, IE0 = sol[0], sol[1], sol[2], sol[3]
+        Pass = sol[4]
+        if not Pass:
+            fails += 1
+            if fails >= max_retries:
+                raise RuntimeError(f"OT Solver failed to converge at timestep 0 after {max_retries} attempts.")
 
     # Create sliding window buffers for Z, C, w, m, and IE
     Z_window = [Z0.copy(), Z0.copy(), Z0.copy()]
@@ -118,11 +126,17 @@ def SG_solver(Z0, box, domain_res, PeriodicX, PercentTolerance, FinalTime, Ndt, 
     m_window[1] = m_int * (total_mass / np.sum(m_int)) # Renormalize mass
 
     # Solve OT for the new state (Z1, m1)
-    Y_1 = aux.seed_transform(Z_window[1])
-    psi_guess_1 = wg.rescale_weights(box, Y_1, PeriodicX)
-    
-    sol = ots.ot_solve(D, Y_1, psi_guess_1, m_window[1], box, err_tol, PeriodicX, F, G, int_res, cp, Pi0, kappa, debug)
-    C_window[1], w_window[1], IE_window[1] = sol[0], sol[1], sol[3]
+    Pass = False
+    fails = 0
+    while not Pass and fails < max_retries:
+        perturbation = np.random.uniform(1 - 0.01 * fails, 1, size=(N, 2))
+        sol = ots.ot_solve(D, Z_window[1] * perturbation, m_window[1], box, err_tol, PeriodicX, F, G, gamma, cp, Pi0, kappa, int_res, debug)
+        C_window[1], w_window[1], IE_window[1] = sol[0], sol[1], sol[3]
+        Pass = sol[4]
+        if not Pass:
+            fails += 1
+            if fails >= max_retries:
+                raise RuntimeError(f"OT Solver failed to converge at timestep 1 after {max_retries} attempts.")
 
     # Save first step
     with open(output_file, 'ab') as msgpackfile:
@@ -130,7 +144,6 @@ def SG_solver(Z0, box, domain_res, PeriodicX, PercentTolerance, FinalTime, Ndt, 
             'time_step': 1, 'Seeds': Z_window[1].tolist(), 'Centroids': C_window[1].tolist(),
             'Weights': w_window[1].tolist(), 'Mass': m_window[1].tolist(), 'Internal_Energy': IE_window[1].tolist(),
         }))
-
 
     # --- Main Loop (Adams-Bashforth 2) ---
     for i in range(2, Ndt):
@@ -157,16 +170,17 @@ def SG_solver(Z0, box, domain_res, PeriodicX, PercentTolerance, FinalTime, Ndt, 
         m_window[idx_curr] = m_int * (total_mass / np.sum(m_int))
 
         # Solve OT for the new state (Zi, mi)
-        Y_i = aux.seed_transform(Z_window[idx_curr])
-        psi_guess_i = wg.rescale_weights(box, Y_i, PeriodicX)
-        
-        # Call OT solver with the updated masses
-        sol = ots.ot_solve(D, Y_i, psi_guess_i, m_window[idx_curr], box, err_tol, PeriodicX, F, G, int_res, cp, Pi0, kappa, debug)
-
-        # Store results from the OT solve
-        C_window[idx_curr] = sol[0]
-        w_window[idx_curr] = sol[1]
-        IE_window[idx_curr] = sol[3]
+        Pass = False
+        fails = 0
+        while not Pass and fails < max_retries:
+            perturbation = np.random.uniform(1 - 0.01 * fails, 1, size=(N, 2))
+            sol = ots.ot_solve(D, Z_window[idx_curr] * perturbation, m_window[idx_curr], box, err_tol, PeriodicX, F, G, gamma, cp, Pi0, kappa, int_res, debug)
+            C_window[idx_curr], w_window[idx_curr], IE_window[idx_curr] = sol[0], sol[1], sol[3]
+            Pass = sol[4]
+            if not Pass:
+                fails += 1
+                if fails >= max_retries:
+                    raise RuntimeError(f"OT Solver failed to converge at timestep {i} after {max_retries} attempts.")
 
         # Save data for the current time step
         with open(output_file, 'ab') as msgpackfile:

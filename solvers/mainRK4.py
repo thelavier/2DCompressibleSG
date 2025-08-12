@@ -4,125 +4,131 @@ import optimaltransportsolver as ots
 import weightguess as wg
 import auxfunctions as aux
 import os
-
 import msgpack
 
-def SG_solver(box, Z0, PercentTolerance, FinalTime, Ndt, PeriodicX, PeriodicY, timescale, solver = 'Petsc', debug = False):
+def compute_dZdt(Z, C, m, IE, alpha, beta):
+    """Computes the time derivative of the seed positions Z."""
+    dZdt = np.zeros_like(Z)
+    # Equation for z1_dot: α/m * Integral(...)
+    dZdt[:, 0] = (alpha / m) * IE
+    # Equation for z2_dot: β * (C1 - z1)
+    dZdt[:, 1] = beta * (C[:, 0] - Z[:, 0])
+    return dZdt
+
+def compute_dmdt(Z, C, m, beta):
+    """Computes the time derivative of the particle masses m."""
+    z1, z2, C1 = Z[:, 0], Z[:, 1], C[:, 0]
+    # Equation for m_dot: -m * β * (z1 - C1) / z2
+    # A small epsilon is added to the denominator to prevent division by zero.
+    denominator = z2 + 1e-9
+    numerator = z1 - C1
+    dmdt = -m * beta * (numerator / denominator)
+    return dmdt
+
+def SG_solver(Z0, box, domain_res, PeriodicX, PercentTolerance, FinalTime, Ndt, timescale, alpha, beta, F, G, gamma, cp, Pi0, kappa, int_res=9, debug=False):
     """
-    Solves the Semi-Geostrophic equations using the geometric method.
-
-    Parameters:
-    - box (list or tuple): Domain bounds [xmin, ymin, zmin, xmax, ymax, zmax].
-    - Z0 (array): Initial seed positions.
-    - PercentTolerance (float): Percentage tolerance (e.g., 1 for 1% tolerance).
-    - FinalTime (float): Endpoint of the simulation time.
-    - Ndt (int): Number of steps from t=0 to FinalTime.
-    - PeriodicX, PeriodicY (bool): Indicates if the boundaries are periodic in x, y, z respectively.
-    - timescale (float): Scales the stepsize to adjust for dimesional objects
-    - solver (str): Indicates the linear solver to use ('Petsc' or 'Scipy').
-    - debug (bool): Enables debugging mode.
-
-    Returns:
-    - None: Saves the seed positions, centroid positions, and optimal weights at every timestep in a MessagePack file.
+    Solves the Semi-Geostrophic equations using the geometric method with a 4th-order Runge-Kutta (RK4) scheme.
+    Includes a robust retry-with-perturbation loop for every OT solve.
     """
     # Setup and initialization
     N = len(Z0)
+    max_retries = 99
     dt = FinalTime / Ndt * timescale
-    D = ots.make_domain(box, PeriodicX, PeriodicY) # Construct the domain
+    D = ots.make_domain(box, domain_res, PeriodicX)
     Lx, Ly = [box[i+2] - box[i] for i in range(2)]
     err_tol = (PercentTolerance / 100) * (Lx * Ly / N)
     
-    # Setup extended J matrix for RHS of the ODE
-    P = np.array([[0, -1], [1, 0]])
-    J = sparse.kron(sparse.eye(N, dtype=int), sparse.csr_matrix(P))
+    # --- Helper function for robust OT solving ---
+    def solve_ot_with_retries(Z_in, m_in, current_step_id):
+        Pass = False
+        fails = 0
+        sol = None
+        while not Pass and fails < max_retries:
+            perturbation = np.random.uniform(0.99 - 0.01 * fails, 1, size=(N, 2))
+            sol = ots.ot_solve(D, Z_in * perturbation, m_in, box, err_tol, PeriodicX, F, G, gamma, cp, Pi0, kappa, int_res, debug)
+            Pass = sol[4]
+            if not Pass:
+                fails += 1
+                if debug: print(f"    ... OT failed on try {fails} for step {current_step_id}. Retrying...")
+                if fails >= max_retries:
+                    raise RuntimeError(f"OT Solver failed to converge at step '{current_step_id}' after {max_retries} attempts.")
+        return sol
 
-    # Delete the MessagePack file if it exists to start fresh
-    if os.path.exists('./data/RK4_SG_data.msgpack'):
-        os.remove('./data/RK4_SG_data.msgpack')
-
-    # Open the MessagePack file for writing and create the header
-    with open('./data/RK4_SG_data.msgpack', 'wb') as msgpackfile:
-        # Define the header data
-        header_data = {
-            'fieldnames': ['time_step', 'Seeds', 'Centroids', 'Weights', 'Mass', 'TransportCost'],
-        }
-
-        # Write the header using MessagePack
+    # Prepare for data storage
+    output_file = './data/RK4_CSG_data.msgpack'
+    if os.path.exists(output_file):
+        os.remove(output_file)
+    with open(output_file, 'wb') as msgpackfile:
+        header_data = {'fieldnames': ['time_step', 'Seeds', 'Centroids', 'Weights', 'Mass', 'Internal_Energy']}
         msgpackfile.write(msgpack.packb(header_data))
 
-    # Open the MessagePack file for writing and write the header
-    with open('./data/RK4_SG_data.msgpack', 'ab') as msgpackfile:
+    # --- Initial Step (t=0) ---
+    if debug: print("Time Step 0")
+    Z_curr = Z0.copy()
+    total_mass = 1.0
+    m_curr = np.ones(N) / N
 
-        if debug:
-            print("Time Step 0") # Use for tracking progress of the code when debugging.
+    # Initial OT solve to get C0, w0, etc.
+    sol = solve_ot_with_retries(Z_curr, m_curr, "t=0")
+    C_curr, w_curr, m_curr, IE_curr = sol[0], sol[1], sol[2], sol[3]
 
-        # Construct the initial state
-        Z = Z0.copy()
-        w0 = wg.rescale_weights(box, Z, np.zeros(shape = (N,)), PeriodicX, PeriodicY)[0] #Rescale the weights to generate an optimized initial guess
-        sol = ots.ot_solve(D, Z, w0, err_tol, PeriodicX, PeriodicY, box, solver, debug) #Solve the optimal transport problem
-
-        # Save the data for time step 0
+    # Save initial state
+    with open(output_file, 'ab') as msgpackfile:
         msgpackfile.write(msgpack.packb({
-            'time_step': 0,
-            'Seeds': Z.tolist(),
-            'Centroids': sol[0].tolist(),
-            'Weights': sol[1].tolist(),
-            'Mass': sol[2].tolist(),
-            'TransportCost': sol[3].tolist(),
+            'time_step': 0, 'Seeds': Z_curr.tolist(), 'Centroids': C_curr.tolist(),
+            'Weights': w_curr.tolist(), 'Mass': m_curr.tolist(), 'Internal_Energy': IE_curr.tolist(),
         }))
 
-        # Apply RK4 Method to solve the ODE
-        for i in range(1, Ndt):
+    # --- Main Loop (RK4) ---
+    for i in range(1, Ndt):
+        if debug: print(f"Time Step {i}")
 
-            if debug:
-                print(f"Time Step {i}") # Use for tracking progress of the code when debugging
-                
-            # k1: Slope at the current state
-            Zmod1 = Z.copy()
-            Zmod1[:, 1] = 0 # Zero out the y component directly
-            k1 = J.dot(np.array(sol[0] - Zmod1).flatten()).reshape((N, 2))
+        # --- k1: Slope at the current point ---
+        k1_Z = compute_dZdt(Z_curr, C_curr, m_curr, IE_curr, alpha, beta)
+        k1_m = compute_dmdt(Z_curr, C_curr, m_curr, beta)
 
-            # Intermediate state for k2
-            Z_k2 = Z + (dt/2) * k1
-            Z_k2 = aux.get_remapped_seeds(box, Z_k2, PeriodicX, PeriodicY)
-            w_k2 = wg.rescale_weights(box, Z_k2, np.zeros(shape=(N,)), PeriodicX, PeriodicY)[0]
-            sol_k2 = ots.ot_solve(D, Z_k2, w_k2, err_tol, PeriodicX, PeriodicY, box, solver, debug)
-            Zmod2 = Z_k2.copy()
-            Zmod2[:, 1] = 0 # Zero out the y component directly
-            k2 = J.dot(np.array(sol_k2[0] - Zmod2).flatten()).reshape((N, 2))
-    
-            # Intermediate state for k3
-            Z_k3 = Z + (dt/2) * k2
-            Z_k3 = aux.get_remapped_seeds(box, Z_k3, PeriodicX, PeriodicY)
-            w_k3 = wg.rescale_weights(box, Z_k3, np.zeros(shape=(N,)), PeriodicX, PeriodicY)[0]
-            sol_k3 = ots.ot_solve(D, Z_k3, w_k3, err_tol, PeriodicX, PeriodicY, box, solver, debug)
-            Zmod3 = Z_k3.copy()
-            Zmod3[:, 1] = 0 # Zero out the y component directly
-            k3 = J.dot(np.array(sol_k3[0] - Zmod3).flatten()).reshape((N, 2))
-    
-            # Final state for k4
-            Z_k4 = Z + dt * k3
-            Z_k4 = aux.get_remapped_seeds(box, Z_k4, PeriodicX, PeriodicY)
-            w_k4 = wg.rescale_weights(box, Z_k4, np.zeros(shape=(N,)), PeriodicX, PeriodicY)[0]
-            sol_k4 = ots.ot_solve(D, Z_k4, w_k4, err_tol, PeriodicX, PeriodicY, box, solver, debug)
-            Zmod4 = Z_k4.copy()
-            Zmod4[:, 1] = 0 # Zero out the y component directly
-            k4 = J.dot(np.array(sol_k4[0] - Zmod4).flatten()).reshape((N, 2))
-    
-            # Update Z using weighted average of k1, k2, k3, and k4
-            Z = Z + (dt/6) * (k1 + 2*k2 + 2*k3 + k4)
-            Z = aux.get_remapped_seeds(box, Z, PeriodicX, PeriodicY)
+        # --- k2: Slope at the first intermediate point ---
+        Z_int_2 = aux.get_remapped_seeds(box, Z_curr + (dt / 2.0) * k1_Z, PeriodicX)
+        m_int_2 = m_curr + (dt / 2.0) * k1_m
+        m_int_2 *= (total_mass / np.sum(m_int_2))
+        sol_k2 = solve_ot_with_retries(Z_int_2, m_int_2, f"t={i} (k2)")
+        C_k2, IE_k2 = sol_k2[0], sol_k2[3]
+        k2_Z = compute_dZdt(Z_int_2, C_k2, m_int_2, IE_k2, alpha, beta)
+        k2_m = compute_dmdt(Z_int_2, C_k2, m_int_2, beta)
 
-            # Solve the optimal transport probem for the updated Z
-            w0 = wg.rescale_weights(box, Z, np.zeros(shape = (N,)), PeriodicX, PeriodicY)[0]
-            sol = ots.ot_solve(D, Z, w0, err_tol, PeriodicX, PeriodicY, box, solver, debug)
+        # --- k3: Slope at the second intermediate point ---
+        Z_int_3 = aux.get_remapped_seeds(box, Z_curr + (dt / 2.0) * k2_Z, PeriodicX)
+        m_int_3 = m_curr + (dt / 2.0) * k2_m
+        m_int_3 *= (total_mass / np.sum(m_int_3))
+        sol_k3 = solve_ot_with_retries(Z_int_3, m_int_3, f"t={i} (k3)")
+        C_k3, IE_k3 = sol_k3[0], sol_k3[3]
+        k3_Z = compute_dZdt(Z_int_3, C_k3, m_int_3, IE_k3, alpha, beta)
+        k3_m = compute_dmdt(Z_int_3, C_k3, m_int_3, beta)
 
-            # Save the data for Z, C, w, and M continuously
+        # --- k4: Slope at the third intermediate point ---
+        Z_int_4 = aux.get_remapped_seeds(box, Z_curr + dt * k3_Z, PeriodicX)
+        m_int_4 = m_curr + dt * k3_m
+        m_int_4 *= (total_mass / np.sum(m_int_4))
+        sol_k4 = solve_ot_with_retries(Z_int_4, m_int_4, f"t={i} (k4)")
+        C_k4, IE_k4 = sol_k4[0], sol_k4[3]
+        k4_Z = compute_dZdt(Z_int_4, C_k4, m_int_4, IE_k4, alpha, beta)
+        k4_m = compute_dmdt(Z_int_4, C_k4, m_int_4, beta)
+
+        # --- Update state using weighted average of slopes ---
+        Z_next = Z_curr + (dt / 6.0) * (k1_Z + 2.0 * k2_Z + 2.0 * k3_Z + k4_Z)
+        m_next = m_curr + (dt / 6.0) * (k1_m + 2.0 * k2_m + 2.0 * k3_m + k4_m)
+
+        # Apply boundary conditions and renormalization for the final state
+        Z_curr = aux.get_remapped_seeds(box, Z_next, PeriodicX)
+        m_curr = m_next * (total_mass / np.sum(m_next))
+
+        # Final OT solve for the new state to get definitive C, w, IE for this step
+        sol_final = solve_ot_with_retries(Z_curr, m_curr, f"t={i} (final)")
+        C_curr, w_curr, IE_curr = sol_final[0], sol_final[1], sol_final[3]
+
+        # Save data for the current time step
+        with open(output_file, 'ab') as msgpackfile:
             msgpackfile.write(msgpack.packb({
-                'time_step': i,
-                'Seeds': Z.tolist(),
-                'Centroids': sol[0].tolist(),
-                'Weights': sol[1].tolist(),
-                'Mass': sol[2].tolist(),
-                'TransportCost': sol[3].tolist(),
+                'time_step': i, 'Seeds': Z_curr.tolist(), 'Centroids': C_curr.tolist(),
+                'Weights': w_curr.tolist(), 'Mass': m_curr.tolist(), 'Internal_Energy': IE_curr.tolist(),
             }))

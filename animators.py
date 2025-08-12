@@ -1,6 +1,7 @@
 import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.animation as animation
+from tqdm import tqdm
 from matplotlib.path import Path
 import msgpack
 
@@ -13,10 +14,7 @@ def f_star_derivative(t, gamma, kappa):
     Compute the derivative of the f_star function.
     """
     gamma_prime = gamma / (gamma - 1)
-    if t > 0:
-        return (kappa * gamma) ** (1 - gamma_prime) * t ** (gamma_prime - 1)
-    else:
-        return 0
+    return np.where(t > 0, (kappa * gamma) ** (1 - gamma_prime) * t**(gamma_prime - 1), 0)
 
 def plot_poly(P, col):
     P = np.array(P)
@@ -53,12 +51,28 @@ def evaluate_density_on_grid(grid_points, w_i, z_i, f, g, cp, Pi0, kappa, gamma)
 
 # Function to evaluate the density function on grid points
 def evaluate_global_density(grid_points, z_i, wopt, f, g, cp, Pi0, kappa, gamma):
-    values = np.zeros(len(grid_points))
-    for i, point in enumerate(grid_points):
-        costs = np.array([cost_function(point[0], point[1], zi[0], zi[1], f, g, cp, Pi0) for zi in z_i])
-        min_cost = np.min(costs - wopt)
-        density = f_star_derivative(-min_cost, gamma, kappa)
-        values[i] = density
+    """
+    Computes the density on a grid of points using vectorization (no loops).
+    """
+    # 1. Extract coordinates and reshape for broadcasting
+    # grid_points are shape (N, 2), seeds (z_i) are shape (M, 2)
+    x1 = grid_points[:, 0:1] # Shape -> (N, 1)
+    x2 = grid_points[:, 1:2] # Shape -> (N, 1)
+    
+    z1 = z_i[:, 0] # Shape -> (M,)
+    z2 = z_i[:, 1] # Shape -> (M,)
+    
+    # 2. Calculate the cost for every grid point against every seed at once.
+    # The result is a matrix of shape (N, M).
+    cost_matrix = (1 / z2) * ((f**2 / 2) * (x1 - z1)**2 + g * x2) - cp * Pi0
+    
+    # 3. Find the minimum cost for each grid point (across all seeds)
+    # The result is an array of shape (N,).
+    min_costs = np.min(cost_matrix - wopt, axis=1)
+    
+    # 4. Calculate the density for all points at once
+    values = f_star_derivative(-min_costs, gamma, kappa)
+    
     return values
 
 def load_data(data):
@@ -109,7 +123,7 @@ def point_animator(data, ZorC, box, tf):
     Z, C, _, _ = load_data(data)
 
     # Determine animation bounds
-    Z_bounds = get_animation_bounds(Z)
+    Z_bounds = [-0.1, 0, 0.1, 1100] #get_animation_bounds(Z) #[-1, 0, 1, 6] (benchmark)
     C_bounds = box
 
     # Initialize plot
@@ -208,52 +222,36 @@ def get_cell_update_function(ax, seeds, W, f, g, cp, Pi0, kappa, gamma, bounds, 
 
 def plot_cell_data(ax, seeds, weights, f, g, cp, Pi0, kappa, gamma, bounds, periodic_x, periodic_y):
     """
-    Plot the data on the given axis based on the dimension.
+    Plot the data on the given axis using a 2D mesh plot.
     """
-
-    cells = compsg.laguerre_cells(seeds, weights, f, g, cp, Pi0, bounds, gamma, kappa, periodic_x, periodic_y, 1)
-
     # Create grid points inside the domain
-    x = np.linspace(bounds[0], bounds[2], 1000)
-    y = np.linspace(bounds[1], bounds[3], 1000)
+    x = np.linspace(bounds[0], bounds[2], 500)
+    y = np.linspace(bounds[1], bounds[3], 500)
     xx, yy = np.meshgrid(x, y)
     grid_points = np.c_[xx.ravel(), yy.ravel()]
 
-    # Create shifted versions of X
+    # Handle periodicity
     if periodic_x:
         Lx = bounds[2] - bounds[0]
-        X_left = seeds.copy()
-        X_left[:, 0] -= Lx
-
-        X_right = seeds.copy()
-        X_right[:, 0] += Lx
-
-        # Concatenate original X, X_left, and X_right to create EX
+        X_left = seeds.copy(); X_left[:, 0] -= Lx
+        X_right = seeds.copy(); X_right[:, 0] += Lx
         seeds = np.concatenate((seeds, X_left, X_right), axis=0)
         weights = np.tile(weights, 3)
     
-    # Evaluate the density function on the grid points
+    # Evaluate the density function (this part is numerically correct)
     values = evaluate_global_density(grid_points, seeds, weights, f, g, cp, Pi0, kappa, gamma)
+
+    # 1. Reshape the 1D values array back into the 2D grid shape of xx and yy
+    z_grid = values.reshape(xx.shape)
     
-    # Reshape values for plotting
-    x_vals = grid_points[:, 0]
-    y_vals = grid_points[:, 1]
-    z_vals = values
+    # 2. Use pcolormesh for a more accurate and robust plot
+    ax.pcolormesh(xx, yy, z_grid, cmap='viridis', shading='gouraud')
     
-    # Plot the global density values
-    scatter = ax.scatter(x_vals, y_vals, c=z_vals, cmap='viridis', alpha=0.9, edgecolors='none', s=5)
-    
-    # Add a colorbar
-    #plt.colorbar(scatter, ax=ax, label='Source Measure')
-    
-    # Plot cell boundaries
-    for cell in cells:
-        for component in cell.components:
-            for boundary in component.boundaries:
-                P = np.array(boundary)
-                PP = np.vstack((P, P[0,:]))
-                plt.plot(PP[:,0], PP[:,1], 'k', linewidth = 0.75)
-    
+    # Add a colorbar if you want to see the scale
+    # norm = plt.Normalize(vmin=z_grid.min(), vmax=z_grid.max())
+    # sm = plt.cm.ScalarMappable(cmap="viridis", norm=norm)
+    # plt.colorbar(sm, ax=ax, label='Source Measure')
+
     ax.set_xlim([bounds[0], bounds[2]])
     ax.set_ylim([bounds[1], bounds[3]])
     ax.set_xlabel('X')
@@ -272,8 +270,19 @@ def plot_data(ax, data, bounds, ZorC):
 
 def save_animation(ani, ZorC):
     """
-    Save the animation to a file.
+    Save the animation to a file with a frame-by-frame progress bar.
     """
     filename = f'./animations/SG_{ZorC}.gif'
     FFwriter = animation.FFMpegWriter(fps=30)
-    ani.save(filename, writer=FFwriter, dpi=100)
+    
+    # The total number of frames is stored in ani.save_count
+    total_frames = ani.save_count
+    
+    # This context manager creates and closes the progress bar automatically
+    with tqdm(total=total_frames, desc=f"Saving {ZorC} Animation") as pbar:
+        # This function will be called once for each frame that is saved
+        def progress_update(current_frame, total_frames):
+            pbar.update(1)
+            
+        # Pass the function to the 'progress_callback' argument
+        ani.save(filename, writer=FFwriter, dpi=100, progress_callback=progress_update)

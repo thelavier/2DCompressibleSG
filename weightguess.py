@@ -1,14 +1,15 @@
 import numpy as np
 
 #Define the rescaling function to improve the inital guess for the Damped Newton Solver
-def rescale_weights(bx, Z, PeriodicX, kappa):
+def rescale_weights(bx, Z, PeriodicX):
     """
     Rescales weights for 3D Laguerre tessellation, ensuring positive cell areas.
 
     Parameters:
-        bx (list/tuple): Domain [xmin, ymin, xmax, ymax].
+        bx (list/tuple): Domain [xmin, ymin, zmin, xmax, ymax, zmax].
         Z (numpy.ndarray): Seed points (shape: n x 3).
-        PeriodicX (bool): Periodicity flags for x axis.
+        psi (float): Initial guess for weights.
+        PeriodicX, PeriodicY (bool): Periodicity flags for each axis.
 
     Returns:
         tuple: Weights (numpy.ndarray), scaling factor (float), and translation vector (numpy.ndarray).
@@ -53,4 +54,4 @@ def rescale_weights(bx, Z, PeriodicX, kappa):
     Z_mod = Z[:, ~np.array([PeriodicX, PeriodicY])]
     w = (1 - lambda_) * np.square(np.linalg.norm(Z_mod, axis=1)) - 2 * np.dot(Z_mod, t)
 
-    return w + 7.01 * kappa
+    return w

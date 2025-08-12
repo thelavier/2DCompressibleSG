@@ -56,7 +56,7 @@ def SG_solver(Z0, box, domain_res, PeriodicX, PercentTolerance, FinalTime, Ndt, 
     """
     # Setup and initialization
     N = len(Z0)
-    max_retries = 5
+    max_retries = 100
     dt = FinalTime / Ndt * timescale
     D = ots.make_domain(box, domain_res, PeriodicX)
     Lx, Ly = [box[i+2] - box[i] for i in range(2)]

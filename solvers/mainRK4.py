@@ -32,7 +32,7 @@ def SG_solver(Z0, box, domain_res, PeriodicX, PercentTolerance, FinalTime, Ndt, 
     """
     # Setup and initialization
     N = len(Z0)
-    max_retries = 99
+    max_retries = 100
     dt = FinalTime / Ndt * timescale
     D = ots.make_domain(box, domain_res, PeriodicX)
     Lx, Ly = [box[i+2] - box[i] for i in range(2)]
@@ -44,7 +44,7 @@ def SG_solver(Z0, box, domain_res, PeriodicX, PercentTolerance, FinalTime, Ndt, 
         fails = 0
         sol = None
         while not Pass and fails < max_retries:
-            perturbation = np.random.uniform(0.99 - 0.01 * fails, 1, size=(N, 2))
+            perturbation = np.random.uniform(1 - 0.01 * fails, 1, size=(N, 2))
             sol = ots.ot_solve(D, Z_in * perturbation, m_in, box, err_tol, PeriodicX, F, G, gamma, cp, Pi0, kappa, int_res, debug)
             Pass = sol[4]
             if not Pass:

@@ -1,0 +1,17 @@
+# Pi0 = 0 (Cotter-Holm 2013 slice model).
+[numerics]
+Nx = 72
+Nz = 36
+dt = 1800.0      # s
+days = 11
+save_every = 4   # every 2 h
+strips = 64
+margin = 0.06
+
+[pi0]
+mode = "value"
+value = 0.0
+
+[breeding]
+max_v = 3.0      # m/s; run until max|v| >= 3, then reset the clock (YC Section 2.2.2)
+max_hours = 120

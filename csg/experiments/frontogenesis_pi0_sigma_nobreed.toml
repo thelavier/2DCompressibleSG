@@ -1,0 +1,13 @@
+# Main run without the breeding phase (clock starts at the analytic IC).
+[numerics]
+Nx = 72
+Nz = 36
+dt = 1800.0      # s
+days = 11
+save_every = 4   # every 2 h
+strips = 64
+margin = 0.06
+
+[pi0]
+mode = "sigma"
+

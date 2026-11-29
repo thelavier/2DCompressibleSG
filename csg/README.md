@@ -59,6 +59,13 @@ scripts/workstation_runs.sh    the experiment list for the revision (checks, mai
 scripts/run_old_incompressible.py  incompressible runs with thelavier/2DIncompressibleSG (unchanged) on the YC IC from csg
 scripts/static_multiseed_check.py  static 2- and 3-seed check against a semi-analytic reference
 scripts/run_incompressible.py  one incompressible (Boussinesq) run, YC IC, fixed YC box
+scripts/error_analysis.py      error analysis of the finished runs: W2 rates (doubling pairs), dt orders, energy, RMS v,
+                               conservation, solver counts and timings, Pi0 shift; --summary reprints from errors.json
+scripts/animate.py             animations and single-field snapshots of a run: cells, centroids or seeds coloured by v,
+                               u or theta', and the source density sigma (viridis)
+scripts/animate_all.sh         every animation of the two main runs
+scripts/paper_snapshots.py     the paper's snapshot figure: a row per day, columns seeds, v, theta', sigma anomaly,
+                               colour scales shared over the days and with the other model's run (--match)
 src/csg/incompressible.py      Boussinesq YC IC and quadratic-cost OT (same periodicity, Newton, AB2, checkpoints)
 experiments/*.toml             main run and Pi0 variants
 tests/test_consistency.py      independent checks (pytest)

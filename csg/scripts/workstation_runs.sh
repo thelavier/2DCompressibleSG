@@ -14,6 +14,7 @@
 # finished (summary.json present). A failing run is listed in runs/FAILED and the script moves on.
 # Each run uses every hardware thread (the C++ thread pool takes std::thread::hardware_concurrency()).
 set -uo pipefail
+export PYTHONUNBUFFERED=1   # logs appear live (Python buffers output written to a file)
 cd "$(dirname "$0")/.."
 R=${PYTHON:-python3}; S=scripts/run.py; SO=scripts/run_old_incompressible.py
 INC_REPO=${INC_REPO:-$HOME/Codes/2DIncompressibleSG}

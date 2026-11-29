@@ -15,9 +15,11 @@ covers both runs, so the two figures compare directly: give each figure the othe
 --clim_sigma fix a limit by hand; the limits used are printed, so they can be reused.
 --norm asinh compresses the large values (linear near 0, logarithmic far from it), so the early days, whose
 perturbations are tens of times weaker, still show structure under the shared scale.
-Cells, seeds and sigma are rasterised at --dpi (300); text and axes stay vector. Cells are outlined in their own
-colour, so neighbours meet without hairline gaps (no black or white boundaries). 7 x 8.5 in by default (--size).
-A PNG preview is written next to the PDF.
+Cells, seeds and sigma are rasterised at --dpi (300); text and axes stay vector. Each pixel of a cell panel takes the
+value of the cell that contains its centre, so neighbouring cells meet without seams and no boundaries are drawn
+(drawn as antialiased polygons, every shared edge is slightly transparent, and at large N that lattice of faint lines
+shows as a moire pattern). 7 x 8.5 in by default (--size).
+A PNG of the whole figure at the same --dpi is written next to the PDF (--dpi 600 raises both).
 The cells, the fields and sigma are computed exactly as in animate.py (imported from it): see its docstring.
 """
 import argparse, os, sys, tempfile, time
@@ -44,6 +46,30 @@ def sym_limit(arrays, q=99.9):
     return max(float(np.percentile(np.abs(np.asarray(a)), q)) for a in arrays)
 
 
+def cell_image(polys, own, L, Hk, nx, ny):
+    """The cell that contains each pixel centre of an nx x ny grid over [-L, L] x [0, Hk] km (row 0 at the bottom)."""
+    from matplotlib.path import Path
+    idx = np.full((ny, nx), -1, dtype=np.int64)
+    dx, dy = 2 * L / nx, Hk / ny
+    for P, o in zip(polys, own):
+        i0 = max(int(np.ceil((P[:, 0].min() + L) / dx - 0.5)), 0)
+        i1 = min(int(np.floor((P[:, 0].max() + L) / dx - 0.5)), nx - 1)
+        j0 = max(int(np.ceil(P[:, 1].min() / dy - 0.5)), 0)
+        j1 = min(int(np.floor(P[:, 1].max() / dy - 0.5)), ny - 1)
+        if i1 < i0 or j1 < j0:
+            continue
+        jj, ii = np.mgrid[j0:j1 + 1, i0:i1 + 1]
+        jj, ii = jj.ravel(), ii.ravel()
+        inside = Path(P).contains_points(np.column_stack([-L + (ii + 0.5) * dx, (jj + 0.5) * dy]))
+        idx[jj[inside], ii[inside]] = o
+    miss = idx < 0                       # a centre exactly on an edge, or in a rounding gap: nearest painted pixel
+    if miss.any():
+        from scipy import ndimage
+        _, (rj, ri) = ndimage.distance_transform_edt(miss, return_indices=True)
+        idx = idx[rj, ri]
+    return idx
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("run", help="run directory (csg compressible, or run_old_incompressible.py)")
@@ -58,7 +84,7 @@ def main():
     ap.add_argument("--clim_sigma", type=float, nargs="+", default=None,
                     help="sigma anomaly range [-c, c] in %%, or two values lo hi (with --sigma, kg K m^-3)")
     ap.add_argument("--size", type=float, nargs=2, default=[7.0, 8.5], help="inches (default 7 8.5)")
-    ap.add_argument("--dpi", type=int, default=300)
+    ap.add_argument("--dpi", type=int, default=300, help="cells, seeds and sigma in the PDF, and the PNG (default 300)")
     ap.add_argument("--point_size", type=float, default=None, help="seed marker area, pt^2 (default by N)")
     ap.add_argument("--seed_colour", default="tab:blue")
     ap.add_argument("--out", default=None, help="PDF (default <run>/paper_snapshots.pdf)")
@@ -68,7 +94,6 @@ def main():
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from matplotlib import colors
-    from matplotlib.collections import PolyCollection
     plt.rcParams.update({"font.size": 7, "axes.labelsize": 7, "axes.titlesize": 7.5, "xtick.labelsize": 6,
                          "ytick.labelsize": 6, "pdf.fonttype": 42, "ps.fonttype": 42,
                          "axes.linewidth": 0.5, "xtick.major.width": 0.5, "ytick.major.width": 0.5,
@@ -140,14 +165,13 @@ def main():
     # ------------------------------------------------------------------ panels
     L, Hk = R.ph.L / 1e3, R.ph.H / 1e3
     ps = a.point_size or min(4.0, 2600.0 / R.N)
-    lw = 0.3 if R.N < 3000 else 0.15
     for i, k in enumerate(ks):
         x = R.wrap(R.Z[k, :, 0]) * R.lx / 1e3
         ax[i, 0].scatter(x, SEED[k], s=ps, color=a.seed_colour, linewidths=0, rasterized=True)
-        polys, own = cells(k)
+        idx = cell_image(*cells(k), L, Hk, *px)                         # same pixel grid as sigma
         for j, name, F in ((1, "v", V), (2, "theta", TH)):
-            ax[i, j].add_collection(PolyCollection(polys, array=F[k][own], cmap=cmap, norm=norms[name],
-                                                   edgecolors="face", linewidths=lw, rasterized=True))
+            ax[i, j].imshow(F[k][idx], extent=[-L, L, 0, Hk], origin="lower", aspect="auto", cmap=cmap,
+                            norm=norms[name], interpolation="nearest", rasterized=True)
         if comp:
             ax[i, 3].imshow(S[i], extent=[-L, L, 0, Hk], origin="lower", aspect="auto", cmap=cmap,
                             norm=norms["sigma"], interpolation="nearest", rasterized=True)
@@ -197,7 +221,7 @@ def main():
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     fig.savefig(out, dpi=a.dpi)
     png = os.path.splitext(out)[0] + ".png"
-    fig.savefig(png, dpi=150)
+    fig.savefig(png, dpi=a.dpi)
     model = "compressible" if comp else "incompressible"
     lim = f"v +-{cv:.4g} m/s, theta' +-{ct:.4g} K" + (f", sigma {slo:.4g} to {shi:.4g}" if comp else "")
     print(f"{model}, N = {R.N}, days {' '.join(f'{R.t[k] / DAY:g}' for k in ks)}: {lim}"

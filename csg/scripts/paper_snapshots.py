@@ -19,7 +19,9 @@ Cells, seeds and sigma are rasterised at --dpi (300); text and axes stay vector.
 value of the cell that contains its centre, so neighbouring cells meet without seams and no boundaries are drawn
 (drawn as antialiased polygons, every shared edge is slightly transparent, and at large N that lattice of faint lines
 shows as a moire pattern). 7 x 8.5 in by default (--size).
-A PNG of the whole figure at the same --dpi is written next to the PDF (--dpi 600 raises both).
+A PNG of the whole figure at the same --dpi is written next to the PDF (--dpi 600 raises both), and the minimum and
+maximum of every panel (v and theta' over the cells, sigma over the pixels), day by day, are printed and saved in
+<out>_extremes.txt.
 The cells, the fields and sigma are computed exactly as in animate.py (imported from it): see its docstring.
 """
 import argparse, os, sys, tempfile, time
@@ -165,6 +167,7 @@ def main():
     # ------------------------------------------------------------------ panels
     L, Hk = R.ph.L / 1e3, R.ph.H / 1e3
     ps = a.point_size or min(4.0, 2600.0 / R.N)
+    ext = []                                                            # minimum and maximum of every panel
     for i, k in enumerate(ks):
         x = R.wrap(R.Z[k, :, 0]) * R.lx / 1e3
         ax[i, 0].scatter(x, SEED[k], s=ps, color=a.seed_colour, linewidths=0, rasterized=True)
@@ -175,6 +178,12 @@ def main():
         if comp:
             ax[i, 3].imshow(S[i], extent=[-L, L, 0, Hk], origin="lower", aspect="auto", cmap=cmap,
                             norm=norms["sigma"], interpolation="nearest", rasterized=True)
+        row = (f"day {R.t[k] / DAY:g}: v {V[k].min():.3g} to {V[k].max():.3g} m/s, "
+               f"theta' {TH[k].min():.3g} to {TH[k].max():.3g} K")
+        if comp:
+            row += (f", sigma {S[i].min():.4g} to {S[i].max():.4g} kg K m^-3" if a.sigma else
+                    f", sigma anomaly {S[i].min():.3g} to {S[i].max():.3g} %")
+        ext.append(row)
         fig.text(1 - 0.08 / W, 0.5 * (ax[i, 0].get_position().y0 + ax[i, 0].get_position().y1),
                  f"day {R.t[k] / DAY:g}", rotation=270, va="center", ha="center", fontsize=7.5)
         print(f"  day {R.t[k] / DAY:g} done ({time.perf_counter() - t0:.0f} s)", flush=True)
@@ -227,7 +236,11 @@ def main():
     print(f"{model}, N = {R.N}, days {' '.join(f'{R.t[k] / DAY:g}' for k in ks)}: {lim}"
           f"{' (shared with ' + a.match + ')' if a.match else ''}; seeds theta axis {th_lim[0]:.1f} to "
           f"{th_lim[1]:.1f} K")
-    print(f"wrote {out} and {png} ({time.perf_counter() - t0:.0f} s)")
+    txt = os.path.splitext(out)[0] + "_extremes.txt"
+    with open(txt, "w") as fh:
+        fh.write(f"{model} run {a.run}, N = {R.N}: minimum and maximum of each panel\n" + "\n".join(ext) + "\n")
+    print("minimum and maximum of each panel:\n" + "\n".join("  " + e for e in ext))
+    print(f"wrote {out}, {png} and {txt} ({time.perf_counter() - t0:.0f} s)")
 
 
 if __name__ == "__main__":

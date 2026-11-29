@@ -66,6 +66,7 @@ scripts/animate.py             animations and single-field snapshots of a run: c
 scripts/animate_all.sh         every animation of the two main runs
 scripts/paper_snapshots.py     the paper's snapshot figure: a row per day, columns seeds, v, theta', sigma anomaly,
                                colour scales shared over the days and with the other model's run (--match)
+scripts/paper_figures.py       the paper's Figs 6-9 from errors.json: RMS v, energy error, W2 rates in N, order in dt
 src/csg/incompressible.py      Boussinesq YC IC and quadratic-cost OT (same periodicity, Newton, AB2, checkpoints)
 experiments/*.toml             main run and Pi0 variants
 tests/test_consistency.py      independent checks (pytest)

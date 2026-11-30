@@ -11,9 +11,12 @@ Figures:
                     over the parcels in the lower and upper half of the depth for each model
   fig_energy        |E(t) - E(0)| / max_t K(t) for every run of the resolution sweeps and the main runs, and, once the
                     timestep sweep is in, its maximum against dt
-  fig_convergence_N W2 between the doubling pairs (N, 4N) against N for each model, and the fitted rate in
-                    h = N^(-1/2) against time
-  fig_convergence_dt particle error against dt (reference dt = smallest), once the timestep sweep is in
+  fig_convergence_N W2 between the doubling pairs (N, 4N) against N for each model, and the fitted rate p in
+                    delta = N^(-1/2) against time
+  fig_convergence_dt trajectory error (paper eq. 4.24) against the time step h (reference h = smallest), and the
+                    fitted order p, once the timestep sweep is in
+
+Axis labels follow the paper: h is the time step, delta = N^(-1/2) the particle spacing, e_E the energy error.
 
 Colours: viridis only (Théo's choice for the whole paper). Compressible = dark purple, solid; incompressible = teal,
 dashed, so the two models differ in line style as well as colour. Series ordered in time or N use a viridis ramp.
@@ -118,7 +121,7 @@ def fig_energy(er, out):
     h0, l0 = axs[0].get_legend_handles_labels()
     h1, l1 = axs[1].get_legend_handles_labels()
     fig.legend(h0 + h1[-1:], l0 + l1[-1:], loc="outside lower center", ncol=4, frameon=False, fontsize=7.5)
-    axs[0].set_ylabel(r"$|E(t)-E(0)|\,/\,K_{\max}$")
+    axs[0].set_ylabel(r"energy error $e_E(t)$")
     if ncol == 3:
         ax = axs[2]
         dt = np.array([er[k]["dt"] for k in dts], float)
@@ -128,7 +131,7 @@ def fig_energy(er, out):
         ref = e[-1] * (dt / dt[-1]) ** 2
         ax.loglog(dt, ref, "k--", lw=0.8, label=r"slope 2")
         ax.set_title(f"(c) maximum over 12.5 days, fitted slope {p:.2f}")
-        ax.set_xlabel(r"time step $\Delta t$ (s)")
+        ax.set_xlabel(r"time step $h$ (s)")
         ax.xaxis.set_major_locator(FixedLocator(dt)); ax.xaxis.set_minor_locator(NullLocator())
         ax.xaxis.set_major_formatter(FixedFormatter([f"{int(x)}" for x in dt]))
         ax.legend(frameon=False)
@@ -166,7 +169,7 @@ def fig_convergence_N(res, out):
     ax.axhline(1.0, color="0.5", lw=0.8, ls=":")
     ax.set_ylim(0, 1.5)
     ax.set_xlabel("time (days)")
-    ax.set_ylabel(r"rate in $h=N^{-1/2}$")
+    ax.set_ylabel(r"rate $p$ in $\delta=N^{-1/2}$")
     ax.set_title("(c) fitted rate of the doubling pairs")
     ax.legend(frameon=False, loc="lower left")
     save(fig, out, "fig_convergence_N")
@@ -194,8 +197,8 @@ def fig_convergence_dt(res, out):
     k2 = s["days"].index(days[0])
     e2 = s["err"][str(int(dts[-1]))][k2]
     ax.loglog(dts, 0.5 * e2 * (dts / dts[-1]) ** 2, "k--", lw=0.8, label=r"slope 2")
-    ax.set_xlabel(r"time step $\Delta t$ (s)")
-    ax.set_ylabel(f"particle error against $\\Delta t$ = {s['dt_ref']:g} s")
+    ax.set_xlabel(r"time step $h$ (s)")
+    ax.set_ylabel(f"trajectory error against $h_{{\\mathrm{{ref}}}}$ = {s['dt_ref']:g} s")
     ax.xaxis.set_major_locator(FixedLocator(dts)); ax.xaxis.set_minor_locator(NullLocator())
     ax.xaxis.set_major_formatter(FixedFormatter([f"{int(x)}" for x in dts]))
     ax.legend(frameon=False, fontsize=6.5, loc="upper left", bbox_to_anchor=(1.0, 1.0))
@@ -213,7 +216,7 @@ def fig_convergence_dt(res, out):
         ax.axhline(y, color="0.5", lw=0.8, ls=":")
     ax.set_ylim(0, 2.6)
     ax.set_xlim(0, max(days) + 1)
-    ax.set_xlabel("time (days)"); ax.set_ylabel(r"order in $\Delta t$")
+    ax.set_xlabel("time (days)"); ax.set_ylabel(r"order $p$ in $h$")
     ax.set_title("(b) fitted order")
     ax.legend(frameon=False, fontsize=6.5, loc="lower left")
     save(fig, out, "fig_convergence_dt")
